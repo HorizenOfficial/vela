@@ -201,7 +201,7 @@ func TestVersionedLDBKVStore(t *testing.T) {
 		require.NoError(t, err)
 
 		// Manually delete the change set for vID2
-		err = kvStore.Db.Delete(vID2[:], nil)
+		err = kvStore.Db.Delete(versioned_leveldb.ChangeSetKeyForApp_ForTest(testAppID, vID2[:]), nil)
 		require.NoError(t, err)
 
 		err = kvStore.RollbackTo(testAppID, vID1[:])
@@ -224,7 +224,7 @@ func TestVersionedLDBKVStore(t *testing.T) {
 		require.NoError(t, err)
 
 		// Manually put a malformed change set for vID2
-		err = kvStore.Db.Put(vID2[:], []byte("malformed-change-set"), nil)
+		err = kvStore.Db.Put(versioned_leveldb.ChangeSetKeyForApp_ForTest(testAppID, vID2[:]), []byte("malformed-change-set"), nil)
 		require.NoError(t, err)
 
 		err = kvStore.RollbackTo(testAppID, vID1[:])
@@ -496,6 +496,72 @@ func TestVersionedLDBKVStore(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []byte("a2_val"), val)
 	})
+
+	// Two apps can reach the same state root (e.g. same WASM and constructor params
+	// at deploy), so the same versionID must be storable under different apps. Rolling
+	// back one app past it must undo only that app's changes and leave the other app
+	// able to roll back past the same versionID.
+	t.Run("MultiApp_SameVersionIDRollbackIsPerApp", func(t *testing.T) {
+		kvStore, cleanup := createKVStore(t, 10)
+		defer cleanup()
+
+		base1 := sha256.Sum256([]byte("app1-base"))
+		base2 := sha256.Sum256([]byte("app2-base"))
+		shared := sha256.Sum256([]byte("shared"))
+		require.NoError(t, kvStore.Update(1, kv("a1_base"), nil, base1[:]))
+		require.NoError(t, kvStore.Update(2, kv("a2_base"), nil, base2[:]))
+		require.NoError(t, kvStore.Update(1, kv("a1_shared"), nil, shared[:]))
+		require.NoError(t, kvStore.Update(2, kv("a2_shared"), nil, shared[:]))
+
+		require.NoError(t, kvStore.RollbackTo(1, base1[:]))
+		_, err := kvStore.Db.Get([]byte("a1_shared"), nil)
+		assert.Equal(t, leveldb.ErrNotFound, err, "app1 rollback must undo app1's change")
+		_, err = kvStore.Db.Get([]byte("a2_shared"), nil)
+		require.NoError(t, err, "app1 rollback must not undo app2's change")
+
+		require.NoError(t, kvStore.RollbackTo(2, base2[:]))
+		_, err = kvStore.Db.Get([]byte("a2_shared"), nil)
+		assert.Equal(t, leveldb.ErrNotFound, err, "app2 rollback must undo app2's change")
+		_, err = kvStore.Db.Get([]byte("a1_base"), nil)
+		require.NoError(t, err)
+		_, err = kvStore.Db.Get([]byte("a2_base"), nil)
+		require.NoError(t, err)
+	})
+
+	// Pruning a shared versionID from one app's chain must not drop the other app's
+	// change set for it.
+	t.Run("MultiApp_SameVersionIDPruningIsPerApp", func(t *testing.T) {
+		kvStore, cleanup := createKVStore(t, 3)
+		defer cleanup()
+
+		base2 := sha256.Sum256([]byte("app2-base"))
+		shared := sha256.Sum256([]byte("shared"))
+		top2 := sha256.Sum256([]byte("app2-top"))
+		require.NoError(t, kvStore.Update(2, kv("a2_base"), nil, base2[:]))
+		require.NoError(t, kvStore.Update(2, kv("a2_shared"), nil, shared[:]))
+		require.NoError(t, kvStore.Update(2, kv("a2_top"), nil, top2[:]))
+
+		// app1 stores the shared versionID, then enough versions to prune it.
+		require.NoError(t, kvStore.Update(1, kv("a1_shared"), nil, shared[:]))
+		for i := 0; i < 3; i++ {
+			v := sha256.Sum256([]byte("app1-v" + strconv.Itoa(i)))
+			require.NoError(t, kvStore.Update(1, kv("a1_k"+strconv.Itoa(i)), nil, v[:]))
+		}
+		versions1, err := kvStore.Versions(1)
+		require.NoError(t, err)
+		require.NotContains(t, versions1, shared[:], "precondition: shared version pruned from app1")
+
+		require.NoError(t, kvStore.RollbackTo(2, base2[:]), "app2 must still roll back past its shared version")
+		_, err = kvStore.Db.Get([]byte("a2_shared"), nil)
+		assert.Equal(t, leveldb.ErrNotFound, err)
+		_, err = kvStore.Db.Get([]byte("a2_top"), nil)
+		assert.Equal(t, leveldb.ErrNotFound, err)
+	})
+}
+
+// kv returns a single-pair update with a placeholder value.
+func kv(key string) []storage.KeyValuePair {
+	return []storage.KeyValuePair{{Key: []byte(key), Value: []byte("v")}}
 }
 
 // TestChangeSetSerializer tests the serialization and deserialization of ChangeSet objects.
