@@ -8,6 +8,16 @@ once, and keep what a reader must act on: new config vars with defaults, ABI cha
 rebuilds, CVE ids.
 -->
 
+## Unreleased
+
+### Changes
+
+- **Manager DB format**: change sets are stored under a per-application key, so manager databases created by earlier versions cannot be rolled back past their old versions. Recreate the manager DB when upgrading. See `pkg/storage/versioned_leveldb/README.md`.
+
+### Fixes
+
+- **Deploying the same WASM with the same constructor parameters under a new application ID no longer fails**: two applications can now reach the same state root, at deploy or later.
+
 ## 0.3.0
 
 ### Features

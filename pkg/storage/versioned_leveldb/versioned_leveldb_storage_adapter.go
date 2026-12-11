@@ -111,14 +111,16 @@ func (s *VersionedLevelDbStorageAdapter) Update(appID uint64, versionID []byte, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// A data key equal to the version's change set key would overwrite it in the same batch.
+	changeSetKey := changeSetKeyForApp(appID, versionID)
 	for _, pair := range toUpdate {
-		if bytes.Equal(pair.Key, versionID) {
-			return storageErrors.ErrInvalidParameter("Version ID cannot be used as a key in 'toUpdate'")
+		if bytes.Equal(pair.Key, changeSetKey) {
+			return storageErrors.ErrInvalidParameter("The version's change set key cannot be used as a key in 'toUpdate'")
 		}
 	}
 	for _, key := range toRemove {
-		if bytes.Equal(key, versionID) {
-			return storageErrors.ErrInvalidParameter("Version ID cannot be used as a key in 'toRemove'")
+		if bytes.Equal(key, changeSetKey) {
+			return storageErrors.ErrInvalidParameter("The version's change set key cannot be used as a key in 'toRemove'")
 		}
 	}
 

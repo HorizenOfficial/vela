@@ -15,6 +15,11 @@ func VersionsKeyForApp_ForTest(appID uint64) [ConstantsHashLength]byte {
 	return versionsKeyForApp(appID)
 }
 
+// ChangeSetKeyForApp_ForTest exposes the internal changeSetKeyForApp function for testing purposes.
+func ChangeSetKeyForApp_ForTest(appID uint64, versionID []byte) []byte {
+	return changeSetKeyForApp(appID, versionID)
+}
+
 // GetAdapter_ForTest returns the underlying VersionedLevelDbStorageAdapter instance for testing purposes.
 func (vdl *LevelDBDataLayer) GetAdapter_ForTest() *VersionedLevelDbStorageAdapter {
 	return vdl.VersionedLevelDBAppStateStore.getAdapter()
