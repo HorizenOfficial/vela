@@ -125,6 +125,20 @@ func isGuestTrap(err error) bool {
 	return errors.As(err, &trap)
 }
 
+// guestFuel returns the fuel a guest reported in a successful result. A null or
+// missing fuel decodes to nil and a "0x-..." string to a negative value; both make
+// the result malformed, so callers treat them like a result that cannot be parsed.
+func guestFuel(fuel *common.Big) (*big.Int, error) {
+	if fuel == nil {
+		return nil, errors.New("missing fuel")
+	}
+	f := fuel.ToInt()
+	if f.Sign() < 0 {
+		return nil, fmt.Errorf("negative fuel %s", f)
+	}
+	return f, nil
+}
+
 // newModuleStore creates a per-module store with the guest memory cap applied.
 // Must be called with moduleLock held (write lock), which also guards
 // maxGuestMemoryBytes.
@@ -848,6 +862,11 @@ func (r *WasmtimeRuntime) deployUnlocked(ctx context.Context, appId common.Appli
 		return nil, big.NewInt(0), fmt.Errorf("failed to deploy module: %s", deployResult.Error)
 	}
 
+	fuel, err := guestFuel(deployResult.Fuel)
+	if err != nil {
+		return nil, big.NewInt(0), fmt.Errorf("invalid deploy result: %w", err)
+	}
+
 	success = true // Disables the deferred cleanup
 
 	// Store the module in the runtime registry and update LRU
@@ -856,7 +875,7 @@ func (r *WasmtimeRuntime) deployUnlocked(ctx context.Context, appId common.Appli
 	r.evictIfNeeded()
 	r.log.Info("Wasmtime Runtime: Successfully deployed WASM module for application %d", appId)
 
-	return deployResult.State, deployResult.Fuel.ToInt(), nil
+	return deployResult.State, fuel, nil
 }
 
 // -----------------------------
@@ -990,9 +1009,15 @@ func (r *WasmtimeRuntime) Deposit(ctx context.Context, appId common.ApplicationI
 		return nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeDepositFailed, fmt.Sprintf("failed to process deposit: %s", depositResult.Error))
 	}
 
+	fuel, err := guestFuel(depositResult.Fuel)
+	if err != nil {
+		guestFaulted = true // guest produced a malformed result
+		return nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeJsonUnmarshalError, fmt.Sprintf("invalid deposit result: %v", err))
+	}
+
 	r.log.Info("Wasmtime Runtime: Successfully processed deposit for sender %s, generated %d events", sender, len(depositResult.Events))
 
-	return depositResult.State, depositResult.Events, depositResult.AppEvents, depositResult.Fuel.ToInt(), nil
+	return depositResult.State, depositResult.Events, depositResult.AppEvents, fuel, nil
 }
 
 // ProcessRequest processes a request and returns the new state, events, withdrawals, and optionally a deanonymization report
@@ -1095,9 +1120,14 @@ func (r *WasmtimeRuntime) ProcessRequest(ctx context.Context, appId common.Appli
 		if processResult.Error != "" {
 			return nil, nil, nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeRequestFuncFailed, fmt.Sprintf("failed to process request: %s", processResult.Error))
 		}
+		fuel, err := guestFuel(processResult.Fuel)
+		if err != nil {
+			guestFaulted = true // guest produced a malformed result
+			return nil, nil, nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeJsonUnmarshalError, fmt.Sprintf("invalid process result: %v", err))
+		}
 
 		r.log.Info("Wasmtime Runtime: Successfully processed TrustProcess request for application %d via trusted_request, generated %d events and %d withdrawals", appId, len(processResult.Events), len(processResult.Withdrawals))
-		return processResult.State, processResult.Events, processResult.AppEvents, processResult.Withdrawals, processResult.Report, processResult.Fuel.ToInt(), nil
+		return processResult.State, processResult.Events, processResult.AppEvents, processResult.Withdrawals, processResult.Report, fuel, nil
 	}
 
 	// Get the process_request function
@@ -1155,8 +1185,14 @@ func (r *WasmtimeRuntime) ProcessRequest(ctx context.Context, appId common.Appli
 		return nil, nil, nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeRequestFuncFailed, fmt.Sprintf("failed to process request: %s", processResult.Error))
 	}
 
+	fuel, err := guestFuel(processResult.Fuel)
+	if err != nil {
+		guestFaulted = true // guest produced a malformed result
+		return nil, nil, nil, nil, nil, big.NewInt(0), apperrors.New(apperrors.CodeJsonUnmarshalError, fmt.Sprintf("invalid process result: %v", err))
+	}
+
 	r.log.Info("Wasmtime Runtime: Successfully processed request for application %d, generated %d events and %d withdrawals", appId, len(processResult.Events), len(processResult.Withdrawals))
-	return processResult.State, processResult.Events, processResult.AppEvents, processResult.Withdrawals, processResult.Report, processResult.Fuel.ToInt(), nil
+	return processResult.State, processResult.Events, processResult.AppEvents, processResult.Withdrawals, processResult.Report, fuel, nil
 }
 
 func (r *WasmtimeRuntime) extractResultBytes(g *guestExecution, result interface{}, appModule *ApplicationModule) (out []byte, err error) {

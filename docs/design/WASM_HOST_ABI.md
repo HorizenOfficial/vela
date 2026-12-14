@@ -116,6 +116,9 @@ Rules the host enforces while reading:
 - The offset must be non-zero and the whole `[offset, offset+4+length)` window must
   lie inside memory.
 - A `length` of `0` is an error ("empty result from wasm module").
+- In a result without `error`, `fuel` must be present and non-negative: a missing,
+  `null` or negative (`"0x-..."`) `fuel` is a malformed result (`JSON_UNMARSHAL_ERROR`,
+  or a failed deploy).
 - The host frees the result buffer with `deallocate(offset, 4+length)` once copied.
 - The body `{"error":"wasm serialization error"}` (`common.WasmSerializationError`)
   is a reserved sentinel a guest may return when it cannot serialise its own result.
@@ -306,7 +309,7 @@ is **whether guest code actually ran**, not whether the failure looks determinis
 | Class | Examples | Module cache |
 |---|---|---|
 | Application error | non-empty `error` in a well-formed result | kept — a healthy guest declining a request |
-| Guest fault | a trap; `allocate` failing, returning `0`, or returning an out-of-range offset; a result the host cannot parse | **evicted** — conservatively: the faulted instance is discarded at the end of the call like every other, and the compiled module is dropped too |
+| Guest fault | a trap; `allocate` failing, returning `0`, or returning an out-of-range offset; a result the host cannot parse, including a missing, `null` or negative `fuel` | **evicted** — conservatively: the faulted instance is discarded at the end of the call like every other, and the compiled module is dropped too |
 | Host-side / static defect | a missing export; an export whose signature does not match the host ABI; a nil store | kept — nothing executed, so recompiling provably cannot change the outcome |
 | Execution bound exceeded | the guest ran past `EXECUTOR_GUEST_EXECUTION_TIMEOUT_MS` and was interrupted | **evicted** — same as a trap |
 
