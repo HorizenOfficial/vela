@@ -101,6 +101,9 @@ func (e *StatelessExecutor) executeRequest(ctx context.Context, req *common.Requ
 	if req.AssetAmount.ToInt().Sign() > 0 {
 		newState, depEvents, depAppEvents, reqFuel, failure := e.runtime.Deposit(ctx, req.ApplicationID, req.Sender, req.TokenAddress, req.AssetAmount.ToInt(), tempState, wasmModule)
 		if failure == nil {
+			failure = checkFuel(reqFuel)
+		}
+		if failure == nil {
 			failure = e.checkAppStateSize(newState)
 		}
 		if failure != nil {
@@ -181,6 +184,9 @@ func (e *StatelessExecutor) executeRequest(ctx context.Context, req *common.Requ
 
 		// Invoke WASM method to process the request
 		newState, reqEvents, reqAppEvents, reqWithdrawals, reqReportData, reqFuel, failure := e.runtime.ProcessRequest(ctx, req.ApplicationID, req.Sender, req.RequestType, wasmPayload, tempState, wasmModule)
+		if failure == nil {
+			failure = checkFuel(reqFuel)
+		}
 		if failure == nil {
 			failure = e.checkAppStateSize(newState)
 		}
@@ -324,4 +330,17 @@ func (e *StatelessExecutor) checkAppStateSize(state []byte) *apperrors.RequestFa
 	}
 	return apperrors.New(apperrors.CodeAppStateTooLarge,
 		fmt.Sprintf("application state too large: %d bytes, limit %d bytes", len(state), limit))
+}
+
+// checkFuel returns an INTERNAL_FALLBACK failure when the runtime returned a nil or
+// negative fuel. The runtime already rejects such a guest result; this keeps a runtime
+// that lets one through from crashing the executor (nil) or lowering the fee (negative).
+func checkFuel(fuel *big.Int) *apperrors.RequestFailure {
+	if fuel == nil {
+		return apperrors.New(apperrors.CodeInternalFallback, "runtime returned no fuel")
+	}
+	if fuel.Sign() < 0 {
+		return apperrors.New(apperrors.CodeInternalFallback, fmt.Sprintf("runtime returned negative fuel %s", fuel))
+	}
+	return nil
 }

@@ -719,6 +719,10 @@ func (e *StatelessExecutor) HandleDeployApp(ctx context.Context, req *common.Req
 			deployLoadFailureMsg, err)
 		return errorPayload, nil, respErr
 	}
+	if failure := checkFuel(fuel); failure != nil {
+		errorPayload, err := e.processErrorResponse(req, emptyStateRoot, failure)
+		return errorPayload, nil, err
+	}
 	if failure := e.checkAppStateSize(initialAppState); failure != nil {
 		errorPayload, err := e.processErrorResponse(req, emptyStateRoot, failure)
 		return errorPayload, nil, err
