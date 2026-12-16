@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	velacommon "github.com/HorizenOfficial/vela-common-go/common"
 	"github.com/HorizenOfficial/vela/app/subtype"
 	"github.com/HorizenOfficial/vela/pkg/common"
 	cryptotypes "github.com/HorizenOfficial/vela/pkg/common/crypto"
@@ -352,19 +351,7 @@ func TestDeploySimpleAppNegativeCase(t *testing.T) {
 	// 4. Now try to redeploy the same app id
 	reqID := commontestutil.GenerateRandomRequestID()
 
-	// Create and submit deploy request
-	deployReq := &common.Request{
-		RequestType:   common.Deploy,
-		ApplicationID: appID,
-		RequestID:     reqID,
-		Payload:       uploadArtifactAndBuildDescriptorPayload(t, suite, wasmBytecode),
-		Sender:        deployRequestSender,
-		Timestamp:     common.ToBig(new(big.Int).SetInt64(time.Now().Unix())),
-		TokenAddress:  velacommon.ETH_TOKEN,
-		AssetAmount:   common.NewBig(0),
-		MaxFeeValue:   common.NewBig(100),
-	}
-	require.NoError(t, suite.SubmitRequest(deployReq))
+	submitDeploy(t, suite, appID, reqID, uploadArtifactAndBuildDescriptorPayload(t, suite, wasmBytecode))
 
 	// we can not use suite.WaitForAppStateInDB(appID, timeout) here because we would be successful, since it checks the dataLayer
 	// and we do have the appId from the previous step
@@ -785,18 +772,7 @@ func deploySimpleAppWithTokens(t *testing.T, suite *testutil.SystemTestSuite, cr
 
 	deployPayload := uploadArtifactAndBuildDescriptorPayloadWithParams(t, suite, wasmBytecode, params)
 
-	deployReq := &common.Request{
-		RequestType:   common.Deploy,
-		ApplicationID: appID,
-		RequestID:     deployReqID,
-		Payload:       deployPayload,
-		Sender:        deployRequestSender,
-		Timestamp:     common.ToBig(new(big.Int).SetInt64(time.Now().Unix())),
-		TokenAddress:  velacommon.ETH_TOKEN,
-		AssetAmount:   common.NewBig(0),
-		MaxFeeValue:   common.NewBig(100),
-	}
-	require.NoError(t, suite.SubmitRequest(deployReq))
+	submitDeploy(t, suite, appID, deployReqID, deployPayload)
 
 	_, err = suite.WaitForAppStateInDB(appID, timeout)
 	require.NoError(t, err)
