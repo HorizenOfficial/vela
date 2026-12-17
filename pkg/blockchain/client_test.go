@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"runtime"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind/v2"
 	ethCommon "github.com/ethereum/go-ethereum/common"
 	velacommon "github.com/HorizenOfficial/vela-common-go/common"
 	"github.com/HorizenOfficial/vela/pkg/blockchain/testutil"
@@ -555,6 +557,191 @@ func TestSubmitDeployRequest_UnauthorizedDeployerReverts(t *testing.T) {
 	)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ProcessorEndpointDeployerNotAllowed")
+}
+
+func TestSubmitDeployRequestWithTrigger_RegistersTrigger(t *testing.T) {
+	testHelper := setupSimTestHelper(t, true, nil)
+	defer testHelper.Close()
+
+	blockchainClient := SetupNewBlockChainClientConnected(
+		testHelper.Client(),
+		testHelper.ProcessorContractAddress,
+		testHelper.TeeSignerAddress,
+		testHelper.Deployer,
+	)
+	trigger := testHelper.DeployTestTrigger(false, false)
+
+	appId, requestID, _, err := blockchainClient.SubmitDeployRequestWithTrigger(
+		context.Background(),
+		uint8(0),
+		[]byte("deploy-payload"),
+		trigger,
+		big.NewInt(100),
+	)
+	require.NoError(t, err)
+	require.NotEqual(t, common.ApplicationIdType(0), appId)
+
+	require.Equal(t, trigger, testHelper.GetTriggerContract(appId))
+	require.Equal(t, uint64(appId), testHelper.GetTriggerAppId(trigger))
+
+	pending, err := blockchainClient.GetPendingRequests(context.Background())
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, requestID, pending[0].RequestID)
+	require.Equal(t, common.Deploy, pending[0].RequestType)
+	require.Equal(t, testHelper.Deployer.From, pending[0].Sender)
+	require.Equal(t, appId, pending[0].ApplicationID)
+	require.Equal(t, []byte("deploy-payload"), pending[0].Payload)
+}
+
+func TestSubmitDeployRequestWithTrigger_ZeroAddressRegistersNoTrigger(t *testing.T) {
+	testHelper := setupSimTestHelper(t, true, nil)
+	defer testHelper.Close()
+
+	blockchainClient := SetupNewBlockChainClientConnected(
+		testHelper.Client(),
+		testHelper.ProcessorContractAddress,
+		testHelper.TeeSignerAddress,
+		testHelper.Deployer,
+	)
+
+	appId, _, _, err := blockchainClient.SubmitDeployRequestWithTrigger(
+		context.Background(),
+		uint8(0),
+		[]byte("deploy-payload"),
+		ethCommon.Address{},
+		big.NewInt(100),
+	)
+	require.NoError(t, err)
+	require.NotEqual(t, common.ApplicationIdType(0), appId)
+	require.Equal(t, ethCommon.Address{}, testHelper.GetTriggerContract(appId))
+}
+
+func TestSubmitDeployRequestWithTrigger_Reverts(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(h *testutil.SimTestHelper) (sender *bind.TransactOpts, trigger ethCommon.Address)
+		wantErr string
+	}{
+		{
+			name: "trigger already registered",
+			setup: func(h *testutil.SimTestHelper) (*bind.TransactOpts, ethCommon.Address) {
+				trigger := h.DeployTestTrigger(false, false)
+				h.WaitMined(h.SubmitDeployRequestWithTrigger(nil, big.NewInt(100), trigger))
+				return h.Deployer, trigger
+			},
+			wantErr: "contract revert: *processorendpoint.ProcessorEndpointTriggerAlreadyRegistered",
+		},
+		{
+			name: "trigger is an EOA",
+			setup: func(h *testutil.SimTestHelper) (*bind.TransactOpts, ethCommon.Address) {
+				return h.Deployer, h.GenerateNewUser().From
+			},
+			wantErr: "contract revert: *processorendpoint.ProcessorEndpointTriggerCannotBeEOA",
+		},
+		{
+			name: "unauthorized deployer",
+			setup: func(h *testutil.SimTestHelper) (*bind.TransactOpts, ethCommon.Address) {
+				return h.Submitter, h.DeployTestTrigger(false, false)
+			},
+			wantErr: "ProcessorEndpointDeployerNotAllowed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHelper := setupSimTestHelper(t, true, nil)
+			defer testHelper.Close()
+
+			sender, trigger := tt.setup(testHelper)
+			blockchainClient := SetupNewBlockChainClientConnected(
+				testHelper.Client(),
+				testHelper.ProcessorContractAddress,
+				testHelper.TeeSignerAddress,
+				sender,
+			)
+
+			_, _, _, err := blockchainClient.SubmitDeployRequestWithTrigger(
+				context.Background(),
+				uint8(0),
+				[]byte("deploy-payload"),
+				trigger,
+				big.NewInt(100),
+			)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// TestSubmit_DoesNotWriteSharedTransactOpts: submits run under a read lock, so they must
+// not set msg.value on the shared TransactOpts, or concurrent calls send each other's value.
+// Run with -race.
+func TestSubmit_DoesNotWriteSharedTransactOpts(t *testing.T) {
+	testHelper := setupSimTestHelper(t, true, nil)
+	defer testHelper.Close()
+
+	appId := deployApplication(t, testHelper, SetupNewBlockChainClient(testHelper))
+
+	blockchainClient := SetupNewBlockChainClientConnected(
+		testHelper.Client(),
+		testHelper.ProcessorContractAddress,
+		testHelper.TeeSignerAddress,
+		testHelper.Deployer,
+	)
+	shared := testHelper.Deployer
+	before := shared.Value // the sim helper leaves its own value here; the client must not touch it
+
+	errs := make(chan error, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer close(errs)
+		ctx := context.Background()
+		_, _, _, err := blockchainClient.SubmitDeployRequest(ctx, uint8(0), []byte("deploy-payload"), big.NewInt(100))
+		errs <- err
+		_, _, err = blockchainClient.SubmitRequest(ctx, uint8(0), appId, common.Process, nil, velacommon.ETH_TOKEN, big.NewInt(1000), big.NewInt(100))
+		errs <- err
+	}()
+
+	changed := false
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+			if shared.Value != before {
+				changed = true
+			}
+			runtime.Gosched()
+		}
+	}
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.False(t, changed, "submit wrote msg.value on the shared TransactOpts")
+}
+
+func TestCodeAt(t *testing.T) {
+	testHelper := setupSimTestHelper(t, true, nil)
+	defer testHelper.Close()
+
+	blockchainClient := SetupNewBlockChainClient(testHelper)
+
+	code, err := blockchainClient.CodeAt(context.Background(), testHelper.DeployTestTrigger(false, false))
+	require.NoError(t, err)
+	require.NotEmpty(t, code, "a deployed contract must have code")
+
+	code, err = blockchainClient.CodeAt(context.Background(), testHelper.GenerateNewUser().From)
+	require.NoError(t, err)
+	require.Empty(t, code, "an EOA must have no code")
+}
+
+func TestCodeAt_NotConnected(t *testing.T) {
+	blockchainClient := NewBlockChainClient(ethCommon.Address{}, ethCommon.Address{}, "", nil)
+
+	_, err := blockchainClient.CodeAt(context.Background(), ethCommon.Address{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not connected")
 }
 
 func TestGetPendingPaymentsAndWithdraw(t *testing.T) {

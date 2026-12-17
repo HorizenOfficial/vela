@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind/v2"
 	ethCommon "github.com/ethereum/go-ethereum/common"
 	velacommon "github.com/HorizenOfficial/vela-common-go/common"
+	"github.com/HorizenOfficial/vela/pkg/blockchain/contracts/processorendpoint"
 	"github.com/HorizenOfficial/vela/pkg/common"
 	cryptotypes "github.com/HorizenOfficial/vela/pkg/common/crypto"
 	"github.com/HorizenOfficial/vela/pkg/common/testutil"
@@ -44,6 +45,8 @@ type MockClient struct {
 	stateRoots       map[common.ApplicationIdType][32]byte   // per-app state roots (mirrors contract's applicationStateRoots)
 	chainID          *big.Int
 	blockNumber      uint64
+	codes            map[ethCommon.Address][]byte                   // contract code returned by CodeAt
+	triggers         map[common.ApplicationIdType]ethCommon.Address // triggers registered via SubmitDeployRequestWithTrigger
 	*testutil.MockFunctions
 }
 
@@ -58,6 +61,8 @@ func NewMockClient() *MockClient {
 		reports:         make(map[common.RequestIdType]*common.DeanonymizationReport),
 		updatePayloads:  make(map[common.RequestIdType]*common.UpdatePayload),
 		stateRoots:      make(map[common.ApplicationIdType][32]byte),
+		codes:           make(map[ethCommon.Address][]byte),
+		triggers:        make(map[common.ApplicationIdType]ethCommon.Address),
 		MockFunctions:   testutil.NewMockFunctions(),
 	}
 }
@@ -98,11 +103,29 @@ func (c *MockClient) SetBlockNumber(n uint64) {
 	c.blockNumber = n
 }
 
+// CodeAt returns the code set with SetCode for account (default empty, as for an EOA).
+func (c *MockClient) CodeAt(_ context.Context, account ethCommon.Address) ([]byte, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]byte(nil), c.codes[account]...), nil
+}
+
+// SetCode sets the mock contract code returned by CodeAt for account.
+func (c *MockClient) SetCode(account ethCommon.Address, code []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.codes[account] = append([]byte(nil), code...)
+}
+
 // SendRequestToChain stores a request in the mock pending queue.
 func (c *MockClient) SendRequestToChain(ctx context.Context, req *common.Request) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.sendRequestToChainLocked(req)
+}
 
+// sendRequestToChainLocked is SendRequestToChain for callers that hold c.mu.
+func (c *MockClient) sendRequestToChainLocked(req *common.Request) error {
 	// Generate a request ID if not provided
 	emptyRequestId := common.RequestIdType{}
 	if req.RequestID == emptyRequestId {
@@ -154,14 +177,7 @@ func (c *MockClient) SubmitRequest(ctx context.Context, protocolVersion uint8, a
 // SubmitDeployRequest submits a deploy request to the blockchain according to the official interface
 func (c *MockClient) SubmitDeployRequest(ctx context.Context, protocolVersion uint8, payload []byte, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error) {
 
-	req := &common.Request{
-		ProtocolVersion: protocolVersion,
-		RequestType:     common.Deploy,
-		Payload:         payload,
-		TokenAddress:    velacommon.ETH_TOKEN,
-		AssetAmount:     common.ToBig(big.NewInt(0)),
-		MaxFeeValue:     common.ToBig(maxFeeValue),
-	}
+	req := newMockDeployRequest(protocolVersion, payload, maxFeeValue)
 
 	err := c.SendRequestToChain(ctx, req)
 	if err != nil {
@@ -170,6 +186,69 @@ func (c *MockClient) SubmitDeployRequest(ctx context.Context, protocolVersion ui
 
 
 	return req.ApplicationID, req.RequestID, 0, nil
+}
+
+// SubmitDeployRequestWithTrigger submits a deploy request like SubmitDeployRequest and records
+// trigger for the new application (see GetTriggerContract). Like the contract, it rejects a
+// trigger with no code (see SetCode) or one already registered, without queuing the deploy.
+// The check, the queuing and the registration happen under one lock, as in a single transaction.
+func (c *MockClient) SubmitDeployRequestWithTrigger(_ context.Context, protocolVersion uint8, payload []byte, trigger ethCommon.Address, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error) {
+	req := newMockDeployRequest(protocolVersion, payload, maxFeeValue)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkTriggerLocked(trigger); err != nil {
+		return common.ApplicationIdType(0), common.RequestIdType{}, 0, err
+	}
+	if err := c.sendRequestToChainLocked(req); err != nil {
+		return common.ApplicationIdType(0), common.RequestIdType{}, 0, fmt.Errorf("failed to send request: %w", err)
+	}
+	if trigger != (ethCommon.Address{}) {
+		c.triggers[req.ApplicationID] = trigger
+	}
+	return req.ApplicationID, req.RequestID, 0, nil
+}
+
+// newMockDeployRequest builds the deploy request queued by SubmitDeployRequest*.
+func newMockDeployRequest(protocolVersion uint8, payload []byte, maxFeeValue *big.Int) *common.Request {
+	return &common.Request{
+		ProtocolVersion: protocolVersion,
+		RequestType:     common.Deploy,
+		Payload:         payload,
+		TokenAddress:    velacommon.ETH_TOKEN,
+		AssetAmount:     common.ToBig(big.NewInt(0)),
+		MaxFeeValue:     common.ToBig(maxFeeValue),
+	}
+}
+
+// checkTriggerLocked mirrors the contract's trigger checks, with the same error text as
+// BlockChainClient; the zero address means no trigger. The caller holds c.mu.
+func (c *MockClient) checkTriggerLocked(trigger ethCommon.Address) error {
+	if trigger == (ethCommon.Address{}) {
+		return nil
+	}
+	for _, registered := range c.triggers {
+		if registered == trigger {
+			return mockRevertError(&processorendpoint.ProcessorEndpointTriggerAlreadyRegistered{})
+		}
+	}
+	if len(c.codes[trigger]) == 0 {
+		return mockRevertError(&processorendpoint.ProcessorEndpointTriggerCannotBeEOA{})
+	}
+	return nil
+}
+
+// mockRevertError formats a ProcessorEndpoint revert as BlockChainClient.UnpackProcessorEndpointError does.
+func mockRevertError(revert any) error {
+	return fmt.Errorf("failed to submit transaction: contract revert: %T", revert)
+}
+
+// GetTriggerContract returns the trigger recorded for applicationId (zero address if none).
+func (c *MockClient) GetTriggerContract(applicationId common.ApplicationIdType) ethCommon.Address {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.triggers[applicationId]
 }
 
 // GetPendingRequests gets pending requests from the blockchain
