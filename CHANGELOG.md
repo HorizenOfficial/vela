@@ -8,7 +8,7 @@ once, and keep what a reader must act on: new config vars with defaults, ABI cha
 rebuilds, CVE ids.
 -->
 
-## 0.4.0 (Unreleased)
+## 0.4.0
 
 ### Changes
 
@@ -19,6 +19,7 @@ rebuilds, CVE ids.
 
 - **`BlockChainClient` concurrent submits no longer race on `msg.value`**: each transaction uses its own copy of the signer's `TransactOpts`, so overlapping calls cannot send each other's value.
 - **Deploying the same WASM with the same constructor parameters under a new application ID no longer fails**: two applications can now reach the same state root, at deploy or later.
+- **Guest results without a valid `fuel` are rejected**: a missing, `null` or negative `fuel` in a successful result is a guest fault (`JSON_UNMARSHAL_ERROR`, module evicted) or a failed deploy, instead of crashing the executor or lowering the fee. See `docs/design/WASM_HOST_ABI.md`.
 
 ## 0.3.0
 
