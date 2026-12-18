@@ -2,6 +2,8 @@ package communication
 
 import (
 	"context"
+	"errors"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,5 +33,7 @@ func TestVsockClientServer_Connection(t *testing.T) {
 	// Test connecting to the server
 	err = client.Connect(ctx, "VsockClient")
 	require.Error(t, err) // Expect an error as vsock is likely not available
-	require.Contains(t, err.Error(), "network is unreachable", "Expected vsock connection error")
+	// No peer at CID 3: Hyper-V transport returns ENETUNREACH, AWS Nitro hosts return ENODEV
+	require.True(t, errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ENODEV),
+		"Expected vsock connection error, got: %v", err)
 }
