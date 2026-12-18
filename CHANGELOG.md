@@ -8,6 +8,19 @@ once, and keep what a reader must act on: new config vars with defaults, ABI cha
 rebuilds, CVE ids.
 -->
 
+## 0.4.0
+
+### Changes
+
+- **`blockchain.Client` interface**: new `SubmitDeployRequestWithTrigger` (deploy and register a trigger contract in one transaction) and `CodeAt`. Implementations outside Vela must add both.
+- **Manager DB format**: change sets are stored under a per-application key, so manager databases created by earlier versions cannot be rolled back past their old versions. A new Vela deployment is required: an instance with already deployed apps cannot be upgraded. See `pkg/storage/versioned_leveldb/README.md`.
+
+### Fixes
+
+- **`BlockChainClient` concurrent submits no longer race on `msg.value`**: each transaction uses its own copy of the signer's `TransactOpts`, so overlapping calls cannot send each other's value.
+- **Deploying the same WASM with the same constructor parameters under a new application ID no longer fails**: two applications can now reach the same state root, at deploy or later.
+- **Guest results without a valid `fuel` are rejected**: a missing, `null` or negative `fuel` in a successful result is a guest fault (`JSON_UNMARSHAL_ERROR`, module evicted) or a failed deploy, instead of crashing the executor or lowering the fee. See `docs/design/WASM_HOST_ABI.md`.
+
 ## 0.3.0
 
 ### Features

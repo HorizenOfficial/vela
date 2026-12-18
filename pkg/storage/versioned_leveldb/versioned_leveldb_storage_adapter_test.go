@@ -234,15 +234,13 @@ func TestVersionedLevelDbStorageAdapter(t *testing.T) {
 		assert.Error(t, err, "Expected error for duplicate key in toRemove")
 		assert.True(t, isStorageErrorWithCode(err, storageErrors.InvalidParameter), "Expected 'invalid_parameter' error")
 
-		verIDAsKey := generateVersionID("id_as_key")
-		err = adapter.Update(testAdapterAppID, verIDAsKey, []storage.KeyValuePair{{Key: verIDAsKey, Value: []byte("val")}}, nil)
-		assert.Error(t, err, "Expected error when version ID is used as data key in toUpdate")
-		assert.True(t, isStorageErrorWithCode(err, storageErrors.InvalidParameter), "Expected 'invalid_parameter' error")
+		csVersion := generateVersionID("cs_key_as_key")
+		csKey := versioned_leveldb.ChangeSetKeyForApp_ForTest(testAdapterAppID, csVersion)
+		err = adapter.Update(testAdapterAppID, csVersion, []storage.KeyValuePair{{Key: csKey, Value: []byte("val")}}, nil)
+		assert.True(t, isStorageErrorWithCode(err, storageErrors.InvalidParameter), "Expected 'invalid_parameter' error when the version's change set key is used as data key in toUpdate")
 
-		verIDAsKey = generateVersionID("id_as_key_2")
-		err = adapter.Update(testAdapterAppID, verIDAsKey, nil, [][]byte{verIDAsKey})
-		assert.Error(t, err, "Expected error when version ID is used as data key in toRemove")
-		assert.True(t, isStorageErrorWithCode(err, storageErrors.InvalidParameter), "Expected 'invalid_parameter' error")
+		err = adapter.Update(testAdapterAppID, csVersion, nil, [][]byte{csKey})
+		assert.True(t, isStorageErrorWithCode(err, storageErrors.InvalidParameter), "Expected 'invalid_parameter' error when the version's change set key is used as data key in toRemove")
 	})
 
 	t.Run("UpdateShrinksVersions", func(t *testing.T) {

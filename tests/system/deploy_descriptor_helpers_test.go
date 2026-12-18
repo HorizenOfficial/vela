@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math/big"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
+	velacommon "github.com/HorizenOfficial/vela-common-go/common"
 	"github.com/HorizenOfficial/vela/pkg/authorityservice/deployartifact"
 	"github.com/HorizenOfficial/vela/pkg/common"
 	"github.com/HorizenOfficial/vela/pkg/logger"
@@ -91,4 +94,20 @@ func uploadArtifactAndBuildDescriptorPayloadWithParams(t *testing.T, suite *test
 // a deploy descriptor without constructor params.
 func uploadArtifactAndBuildDescriptorPayload(t *testing.T, suite *testutil.SystemTestSuite, wasmBytecode []byte) []byte {
 	return uploadArtifactAndBuildDescriptorPayloadWithParams(t, suite, wasmBytecode, nil)
+}
+
+// submitDeploy submits a deploy request for appID from deployRequestSender.
+func submitDeploy(t *testing.T, suite *testutil.SystemTestSuite, appID common.ApplicationIdType, reqID common.RequestIdType, payload []byte) {
+	t.Helper()
+	require.NoError(t, suite.SubmitRequest(&common.Request{
+		RequestType:   common.Deploy,
+		ApplicationID: appID,
+		RequestID:     reqID,
+		Payload:       payload,
+		Sender:        deployRequestSender,
+		Timestamp:     common.ToBig(new(big.Int).SetInt64(time.Now().Unix())),
+		TokenAddress:  velacommon.ETH_TOKEN,
+		AssetAmount:   common.NewBig(0),
+		MaxFeeValue:   common.NewBig(100),
+	}))
 }

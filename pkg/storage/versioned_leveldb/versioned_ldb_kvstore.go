@@ -26,6 +26,17 @@ func versionsKeyForApp(appID uint64) [ConstantsHashLength]byte {
 	return sha256.Sum256([]byte(fmt.Sprintf("versions_%d", appID)))
 }
 
+// changeSetKeyForApp computes the per-app key of a version's change set:
+// sha256("changeset_" + appID + "_" + versionID). A versionID is a state root and is
+// not unique across apps (two apps can reach the same state), so the key must
+// include the appID. It stays 32 bytes, which allKnownAppVersionKeys relies on.
+func changeSetKeyForApp(appID uint64, versionID []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(fmt.Sprintf("changeset_%d_", appID)))
+	h.Write(versionID)
+	return h.Sum(nil)
+}
+
 // parseVersionsList splits raw bytes into a list of 32-byte version hashes.
 // context describes the caller for error messages (e.g., "update", "rollback").
 func parseVersionsList(data []byte, context string) ([][]byte, error) {
@@ -85,6 +96,7 @@ func (v *VersionedLDBKVStore) Update(appID uint64, toInsert []storage.KeyValuePa
 	}
 
 	appVersionsKey := versionsKeyForApp(appID)
+	changeSetKey := changeSetKeyForApp(appID, versionID)
 
 	tx, err := v.Db.OpenTransaction()
 	if err != nil {
@@ -92,11 +104,8 @@ func (v *VersionedLDBKVStore) Update(appID uint64, toInsert []storage.KeyValuePa
 	}
 	defer tx.Discard()
 
-	// NOTE: This duplicate check is global (not per-app). ChangeSet entries share the flat LevelDB
-	// keyspace keyed by versionID. In practice, versionID = sha256(stateRoot || data) so cross-app
-	// collisions are extremely unlikely. If per-app namespacing of changeset keys is needed in the
-	// future, prefix the key with appID here and in RollbackTo.
-	_, err = tx.Get(versionID, nil)
+	// The duplicate check is per app: the change set key includes the appID.
+	_, err = tx.Get(changeSetKey, nil)
 	if err == nil {
 		return storageErrors.ErrVersionAlreadyExists(versionID)
 	}
@@ -163,7 +172,7 @@ func (v *VersionedLDBKVStore) Update(appID uint64, toInsert []storage.KeyValuePa
 	batch.Put(appVersionsKey[:], updatedVersionsRaw)
 
 	for _, verId := range versionsToShrink {
-		batch.Delete(verId)
+		batch.Delete(changeSetKeyForApp(appID, verId))
 	}
 
 	changeSetBytes, err := v.ChangeSetSerializer.ToBytes(changeSet)
@@ -171,7 +180,7 @@ func (v *VersionedLDBKVStore) Update(appID uint64, toInsert []storage.KeyValuePa
 		return fmt.Errorf("failed to serialize change set for version %x: %w", versionID, err)
 	}
 	prefixedChangeSetBytes := append([]byte{ChangeSetPrefix}, changeSetBytes...)
-	batch.Put(versionID, prefixedChangeSetBytes)
+	batch.Put(changeSetKey, prefixedChangeSetBytes)
 
 	for _, kv := range toInsert {
 		batch.Put(kv.Key, kv.Value)
@@ -237,7 +246,8 @@ func (v *VersionedLDBKVStore) RollbackTo(appID uint64, versionID []byte) error {
 	batch := new(leveldb.Batch)
 
 	for _, verId := range versionsToRollBack {
-		changeSetBytesWithPrefix, err := tx.Get(verId, nil)
+		changeSetKey := changeSetKeyForApp(appID, verId)
+		changeSetBytesWithPrefix, err := tx.Get(changeSetKey, nil)
 		if err != nil {
 			if errors.Is(err, leveldb_errors.ErrNotFound) {
 				return storageErrors.ErrInconsistentState(fmt.Sprintf("Inconsistent versioned storage state: ChangeSet for version %x not found during rollback", verId))
@@ -264,7 +274,7 @@ func (v *VersionedLDBKVStore) RollbackTo(appID uint64, versionID []byte) error {
 		for _, kv := range changeSet.Altered {
 			batch.Put(kv.Key, kv.Value)
 		}
-		batch.Delete(verId)
+		batch.Delete(changeSetKey)
 	}
 
 	updatedVersionsRaw := bytes.Join(updatedVersionsList, nil)
@@ -320,9 +330,8 @@ func (v *VersionedLDBKVStore) versionsUnlocked(appID uint64) ([][]byte, error) {
 //
 // Caller must hold at least v.mu.RLock to ensure consistency with the iterator snapshot.
 // This is used by GetIterator to filter out internal metadata.
-func (v *VersionedLDBKVStore) allKnownAppVersionKeys() (map[string]struct{}, [][]byte, error) {
+func (v *VersionedLDBKVStore) allKnownAppVersionKeys() (map[string]struct{}, error) {
 	excluded := make(map[string]struct{})
-	var allVersionIDs [][]byte
 
 	// Scan all keys in the DB to find per-app versions keys.
 	// A versions key stores concatenated 32-byte version hashes (no ChangeSetPrefix).
@@ -340,27 +349,19 @@ func (v *VersionedLDBKVStore) allKnownAppVersionKeys() (map[string]struct{}, [][
 		if len(key) == ConstantsHashLength && len(value) > 0 {
 			// Could be a versions key or a changeset key.
 			if value[0] == ChangeSetPrefix {
-				// This is a ChangeSet entry (version ID -> changeset data).
-				// Exclude it from the iterator.
+				// This is a ChangeSet entry (changeSetKeyForApp(appID, versionID) -> changeset data).
 				excluded[string(key)] = struct{}{}
-				allVersionIDs = append(allVersionIDs, append([]byte{}, key...))
 			} else if len(value)%ConstantsHashLength == 0 {
 				// This looks like a versions key (concatenated 32-byte version hashes).
 				excluded[string(key)] = struct{}{}
-				// Also parse and exclude the version IDs it references.
-				for i := 0; i < len(value); i += ConstantsHashLength {
-					vid := value[i : i+ConstantsHashLength]
-					excluded[string(vid)] = struct{}{}
-					allVersionIDs = append(allVersionIDs, append([]byte{}, vid...))
-				}
 			}
 		}
 	}
 	if err := iter.Error(); err != nil {
-		return nil, nil, fmt.Errorf("failed to scan for app version keys: %w", err)
+		return nil, fmt.Errorf("failed to scan for app version keys: %w", err)
 	}
 
-	return excluded, allVersionIDs, nil
+	return excluded, nil
 }
 
 func (v *VersionedLDBKVStore) VersionIDExists(appID uint64, versionID []byte) (bool, error) {
@@ -385,7 +386,7 @@ func (v *VersionedLDBKVStore) GetIterator() storage.StorageIterator {
 		return &errorIterator{err: fmt.Errorf("leveldb: %w", err)}
 	}
 
-	excludedKeysMap, _, err := v.allKnownAppVersionKeys()
+	excludedKeysMap, err := v.allKnownAppVersionKeys()
 	if err != nil {
 		snapshot.Release()
 		return &errorIterator{err: fmt.Errorf("failed to get version keys for iterator filtering: %w", err)}

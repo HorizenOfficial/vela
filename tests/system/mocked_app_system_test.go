@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ethCommon "github.com/ethereum/go-ethereum/common"
-	velacommon "github.com/HorizenOfficial/vela-common-go/common"
 	"github.com/HorizenOfficial/vela/pkg/common"
 	commontestutil "github.com/HorizenOfficial/vela/pkg/common/testutil"
 	"github.com/HorizenOfficial/vela/pkg/testutil"
@@ -35,19 +34,7 @@ func TestDeployApp(t *testing.T) {
 	ApplicationId := common.NewApplicationId(1)
 
 	// 4. Submit deploy request
-	deployReq := &common.Request{
-		RequestType:   common.Deploy,
-		ApplicationID: ApplicationId,
-		RequestID:     RequestID,
-		Payload:       uploadArtifactAndBuildDescriptorPayload(t, suite, []byte("deploy-payload")),
-		Sender:        deployRequestSender,
-		Timestamp:     common.ToBig(new(big.Int).SetInt64(time.Now().Unix())),
-		TokenAddress:  velacommon.ETH_TOKEN,
-		AssetAmount:   common.NewBig(0),
-		MaxFeeValue:   common.NewBig(100),
-	}
-	err = suite.SubmitRequest(deployReq)
-	require.NoError(t, err)
+	submitDeploy(t, suite, ApplicationId, RequestID, uploadArtifactAndBuildDescriptorPayload(t, suite, []byte("deploy-payload")))
 
 	// 5. Assert app state created in DB
 	appState, err := suite.WaitForAppStateInDB(ApplicationId, 10*time.Second)
@@ -89,18 +76,7 @@ func TestMockRuntimeFullFlow(t *testing.T) {
 
 	// Deploy with mock bytecode
 	deployReqID := commontestutil.GenerateRandomRequestID()
-	deployReq := &common.Request{
-		RequestType:   common.Deploy,
-		ApplicationID: appID,
-		RequestID:     deployReqID,
-		Payload:       uploadArtifactAndBuildDescriptorPayload(t, suite, []byte("mock-runtime-app-bytecode")),
-		Sender:        deployRequestSender,
-		Timestamp:     common.ToBig(new(big.Int).SetInt64(time.Now().Unix())),
-		TokenAddress:  velacommon.ETH_TOKEN,
-		AssetAmount:   common.NewBig(0),
-		MaxFeeValue:   common.NewBig(100),
-	}
-	require.NoError(t, suite.SubmitRequest(deployReq))
+	submitDeploy(t, suite, appID, deployReqID, uploadArtifactAndBuildDescriptorPayload(t, suite, []byte("mock-runtime-app-bytecode")))
 	_, err = suite.WaitForAppStateInDB(appID, timeout)
 	require.NoError(t, err)
 	_, err = suite.WaitForAppStateInBlockchain(appID, timeout)

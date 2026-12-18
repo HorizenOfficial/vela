@@ -222,6 +222,17 @@ func (c *BlockChainClient) LatestBlockNumber(ctx context.Context) (uint64, error
 	return c.client.BlockNumber(ctx)
 }
 
+// CodeAt returns the contract code at account in the latest block; empty for an EOA or empty account.
+func (c *BlockChainClient) CodeAt(ctx context.Context, account ethCommon.Address) ([]byte, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if !c.connected {
+		return nil, fmt.Errorf("client not connected, call Connect first")
+	}
+	return c.client.CodeAt(ctx, account, nil)
+}
+
 func (c *BlockChainClient) UnpackProcessorEndpointError(chainErr error) error {
 	if chainErr == nil {
 		return nil
@@ -389,8 +400,15 @@ func (c *BlockChainClient) SubmitBatchStateUpdate(ctx context.Context, updates [
 		batchSignature,
 	)
 
-	c.account.Value = nil
 	return c.sendTxAndWaitMined(ctx, params)
+}
+
+// transactOpts returns a per-call copy of the signing account with msg.value set. Submits
+// run under the read lock, so they must never write the shared c.account.
+func (c *BlockChainClient) transactOpts(value *big.Int) *bind.TransactOpts {
+	opts := *c.account
+	opts.Value = value
+	return &opts
 }
 
 func (c *BlockChainClient) sendTxAndWaitMined(ctx context.Context, data []byte) error {
@@ -398,7 +416,7 @@ func (c *BlockChainClient) sendTxAndWaitMined(ctx context.Context, data []byte) 
 		return fmt.Errorf("client not configured for signing transactions")
 	}
 
-	tx, err := bind.Transact(c.processorBoundContract, c.account, data)
+	tx, err := bind.Transact(c.processorBoundContract, c.transactOpts(nil), data)
 	if err != nil {
 		return c.UnpackProcessorEndpointErrorAndCheckForReorg(err)
 	}
@@ -438,15 +456,13 @@ func (c *BlockChainClient) SubmitRequest(ctx context.Context, protocolVersion ui
 	// Set the value for the transaction (msg.value).
 	// For ETH requests: msg.value = assetAmount + maxFeeValue (carries both business asset and fee).
 	// For ERC-20 requests: msg.value = maxFeeValue only (business asset arrives via transferFrom).
+	value := new(big.Int).Set(maxFeeValue)
 	if tokenAddress == velacommon.ETH_TOKEN {
-		c.account.Value = new(big.Int).Add(assetAmount, maxFeeValue)
-	} else {
-		c.account.Value = new(big.Int).Set(maxFeeValue)
+		value.Add(value, assetAmount)
 	}
 
 	// Send the transaction
-	tx, err := bind.Transact(c.processorBoundContract, c.account, data)
-	c.account.Value = nil
+	tx, err := bind.Transact(c.processorBoundContract, c.transactOpts(value), data)
 	if err != nil {
 		return common.RequestIdType{}, 0, fmt.Errorf("failed to submit transaction: %w", c.UnpackProcessorEndpointError(err))
 	}
@@ -473,6 +489,18 @@ func (c *BlockChainClient) SubmitRequest(ctx context.Context, protocolVersion ui
 
 // SubmitDeployRequest submits a deploy request to the ProcessorEndpoint smart contract.
 func (c *BlockChainClient) SubmitDeployRequest(ctx context.Context, protocolVersion uint8, payload []byte, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error) {
+	return c.submitDeploy(ctx, c.processorEndpoint.PackSubmitDeployRequest(protocolVersion, payload), maxFeeValue)
+}
+
+// SubmitDeployRequestWithTrigger submits a deploy request that also registers trigger
+// as the new application's trigger contract.
+func (c *BlockChainClient) SubmitDeployRequestWithTrigger(ctx context.Context, protocolVersion uint8, payload []byte, trigger ethCommon.Address, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error) {
+	return c.submitDeploy(ctx, c.processorEndpoint.PackSubmitDeployRequestWithTrigger(protocolVersion, payload, trigger), maxFeeValue)
+}
+
+// submitDeploy sends packed deploy calldata with msg.value = maxFeeValue and returns the
+// application id, request id and block number from the DeployRequestSubmitted event.
+func (c *BlockChainClient) submitDeploy(ctx context.Context, data []byte, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -482,14 +510,8 @@ func (c *BlockChainClient) SubmitDeployRequest(ctx context.Context, protocolVers
 	if c.account == nil {
 		return common.ApplicationIdType(0), common.RequestIdType{}, 0, fmt.Errorf("client not configured for signing transactions")
 	}
-	// Pack the transaction data using the generated binding
-	data := c.processorEndpoint.PackSubmitDeployRequest(protocolVersion, payload)
-	// Set the value for the transaction (msg.value = maxFeeValue)
-	c.account.Value = new(big.Int).Set(maxFeeValue)
-
-	// Send the transaction
-	tx, err := bind.Transact(c.processorBoundContract, c.account, data)
-	c.account.Value = nil
+	// Send the transaction (msg.value = maxFeeValue)
+	tx, err := bind.Transact(c.processorBoundContract, c.transactOpts(new(big.Int).Set(maxFeeValue)), data)
 	if err != nil {
 		return common.ApplicationIdType(0), common.RequestIdType{}, 0, fmt.Errorf("failed to submit transaction: %w", c.UnpackProcessorEndpointError(err))
 	}
@@ -540,7 +562,6 @@ func (c *BlockChainClient) SubmitStateUpdate(ctx context.Context, update *common
 		update.Signature,
 	)
 
-	c.account.Value = nil
 	return c.sendTxAndWaitMined(ctx, params)
 
 }
@@ -624,7 +645,6 @@ func (c *BlockChainClient) Claim(ctx context.Context, tokenAddress ethCommon.Add
 		return fmt.Errorf("client not connected, call Connect first")
 	}
 
-	c.account.Value = nil
 	return c.sendTxAndWaitMined(ctx, c.processorEndpoint.PackClaim(tokenAddress, payee))
 }
 

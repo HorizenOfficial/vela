@@ -16,6 +16,9 @@ type Client interface {
 	SubmitRequest(ctx context.Context, protocolVersion uint8, applicationId common.ApplicationIdType, requestType common.RequestType, payload []byte, tokenAddress ethCommon.Address, assetAmount *big.Int, maxFeeValue *big.Int) (common.RequestIdType, uint64, error)
 	// SubmitDeployRequest submits a deploy request to the blockchain, returning the derived application id, submitted request id and block number
 	SubmitDeployRequest(ctx context.Context, protocolVersion uint8, payload []byte, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error)
+	// SubmitDeployRequestWithTrigger is SubmitDeployRequest that also registers trigger as the new application's
+	// trigger contract. The contract rejects a trigger with no code or one already registered; the zero address means no trigger.
+	SubmitDeployRequestWithTrigger(ctx context.Context, protocolVersion uint8, payload []byte, trigger ethCommon.Address, maxFeeValue *big.Int) (common.ApplicationIdType, common.RequestIdType, uint64, error)
 	// GetPendingRequests gets pending requests from the blockchain
 	GetPendingRequests(ctx context.Context) ([]*common.Request, error)
 	// GetPendingRequestsWithStateRoot fetches up to maxCount pending requests for the
@@ -34,6 +37,8 @@ type Client interface {
 	ChainID(ctx context.Context) (*big.Int, error)
 	// LatestBlockNumber returns the latest block number from the chain.
 	LatestBlockNumber(ctx context.Context) (uint64, error)
+	// CodeAt returns the contract code at account in the latest block; empty for an EOA or empty account.
+	CodeAt(ctx context.Context, account ethCommon.Address) ([]byte, error)
 
 	// GetPendingClaims returns the pending claim balance for the given token and address.
 	GetPendingClaims(ctx context.Context, tokenAddress ethCommon.Address, addr ethCommon.Address) (*big.Int, error)
